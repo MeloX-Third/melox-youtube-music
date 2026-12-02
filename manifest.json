@@ -1,9 +1,17 @@
 {
   "id": "org.melox.youtube-music",
   "name": "YouTube Music",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "apiVersion": 1,
   "entry": "index.js",
-  "capabilities": ["search"],
-  "networkDomains": ["music.youtube.com", "lh3.googleusercontent.com", "i.ytimg.com"]
+  "capabilities": [
+    "search",
+    "lyrics"
+  ],
+  "networkDomains": [
+    "music.youtube.com",
+    "lh3.googleusercontent.com",
+    "i.ytimg.com",
+    "lrclib.net"
+  ]
 }

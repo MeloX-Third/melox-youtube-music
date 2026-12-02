@@ -1,1 +1,10 @@
-{"name":"melox-youtube-music","version":"0.1.0","private":true,"license":"GPL-3.0-only","scripts":{"build":"node build.mjs","test":"node --test"}}
+{
+  "name": "melox-youtube-music",
+  "version": "0.1.1",
+  "private": true,
+  "license": "GPL-3.0-only",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test"
+  }
+}
