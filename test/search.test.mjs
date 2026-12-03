@@ -34,3 +34,30 @@ test('search consumes the entire first shelf before fetching a continuation', as
     assert.equal(page.hasMore, index < 2);
   }
 });
+
+test('interleaved queries retain their continuation and source IDs', async () => {
+  const store = new Map();
+  const first = row('aaaaaaaaaaa');
+  first.musicResponsiveListItemRenderer.flexColumns.push({musicResponsiveListItemFlexColumnRenderer: {text: {runs: [
+    {text: 'Artist', navigationEndpoint: {browseEndpoint: {browseId: 'UCexample'}}},
+    {text: 'Album', navigationEndpoint: {browseEndpoint: {browseId: 'MPREexample'}}},
+  ]}}});
+  const host = {
+    storage: {get: async key => store.get(key), set: async (key, value) => store.set(key, value)},
+    http: {request: async request => {
+      const cursor = new URL(request.url).searchParams.get('continuation');
+      const payload = JSON.parse(request.body);
+      const shelf = cursor ? {contents: [row(cursor)]} : {
+        contents: [first], continuations: [{nextContinuationData: {continuation: payload.query}}],
+      };
+      return {status: 200, body: JSON.stringify({continuationContents: {musicShelfContinuation: shelf}})};
+    }},
+  };
+  const initial = await plugin.search('bbbbbbbbbbb', 1, 10, host);
+  assert.equal(initial.items[0].artists[0].id, 'UCexample');
+  assert.equal(initial.items[0].album.id, 'MPREexample');
+  await plugin.search('ccccccccccc', 1, 10, host);
+  assert.equal((await plugin.search('bbbbbbbbbbb', 2, 10, host)).items[0].id, 'bbbbbbbbbbb');
+  assert.equal((await plugin.search('ccccccccccc', 2, 10, host)).items[0].id, 'ccccccccccc');
+  await assert.rejects(plugin.search('unknown', 2, 10, host), {code: 'NOT_FOUND'});
+});

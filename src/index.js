@@ -12,11 +12,11 @@
     const id = item?.playlistItemData?.videoId ?? item?.navigationEndpoint?.watchEndpoint?.videoId;
     if (!videoId(id)) return null;
     const columns = list(item.flexColumns).map(column => list(column.musicResponsiveListItemFlexColumnRenderer?.text?.runs));
-    const title = columns[0]?.map(run => label(run.text)).join('').trim();
+    const title = columns[0]?.map(run => typeof run.text === 'string' ? run.text : '').join('').trim();
     if (!title) return null;
     const metadata = columns.slice(1).flat();
     const artists = metadata.filter(run => run.navigationEndpoint?.browseEndpoint?.browseId?.startsWith('UC'))
-      .slice(0, 32).map(run => ({ name: label(run.text).slice(0, 512) })).filter(entry => entry.name);
+      .slice(0, 32).map(run => ({ name: label(run.text).slice(0, 512), id: run.navigationEndpoint.browseEndpoint.browseId })).filter(entry => entry.name);
     const album = metadata.find(run => run.navigationEndpoint?.browseEndpoint?.browseId?.startsWith('MPRE'));
     const duration = [...list(item.fixedColumns).flatMap(column => list(column.musicResponsiveListItemFixedColumnRenderer?.text?.runs)), ...metadata]
       .map(run => label(run.text)).find(text => /^(?:\d+:)?\d{1,2}:\d{2}$/.test(text));
@@ -25,7 +25,7 @@
       .find(url => typeof url === 'string' && url.length <= 4096 && /^https:\/\/(?:lh3\.googleusercontent\.com|i\.ytimg\.com)\/[^\s\\#]+$/.test(url));
     return {
       id, title: title.slice(0, 1024), artists: artists.length ? artists : [{ name: '未知歌手' }],
-      ...(album && label(album.text) ? { album: { name: label(album.text).slice(0, 1024) } } : {}),
+      ...(album && label(album.text) ? { album: { name: label(album.text).slice(0, 1024), id: album.navigationEndpoint.browseEndpoint.browseId } } : {}),
       ...(durationMs > 0 && durationMs <= 86400000 ? { durationMs } : {}),
       ...(artworkUrl ? { artworkUrl } : {}),
     };
@@ -92,17 +92,27 @@
       const empty = { items: [], page, pageSize, hasMore: false };
       if (!cleanQuery) return empty;
       const key = JSON.stringify([cleanQuery, pageSize]);
-      const saved = page === 1 ? null : JSON.parse(await host.storage.get('search-cursors') ?? 'null');
-      const pages = saved?.key === key ? saved.pages : {};
+      let saved = [];
+      try { saved = JSON.parse(await host.storage.get('search-cursors-v2') ?? '[]'); } catch (_) {}
+      if (!Array.isArray(saved)) saved = [];
+      const pages = page === 1 ? {} : (saved.find(state => state?.key === key)?.pages ?? {});
       const entry = page === 1 ? { cursor: '', offset: 0 } : pages[page];
-      if (!entry) return empty;
+      if (!entry) throw { code: 'NOT_FOUND' };
       const { items, next } = await fetchSongs(host, cleanQuery, entry.cursor);
       const offset = entry.offset + pageSize;
       const following = offset < items.length ? { cursor: entry.cursor, offset } : next && next !== entry.cursor ? { cursor: next, offset: 0 } : null;
       if (following) pages[page + 1] = following;
       else delete pages[page + 1];
       for (const position of Object.keys(pages)) if (Math.abs(Number(position) - page) > 4) delete pages[position];
-      await host.storage.set('search-cursors', JSON.stringify({ key, pages }));
+      const states = [{ key, pages }, ...saved.filter(state => state?.key !== key).slice(0, 2)];
+      while (states.length > 1 && JSON.stringify(states).length > 5000) states.pop();
+      for (const position of Object.keys(pages)) {
+        if (JSON.stringify(states).length <= 5000) break;
+        if (Number(position) !== page + 1) delete pages[position];
+      }
+      const stored = JSON.stringify(states);
+      if (stored.length > 5000) throw { code: 'UNSUPPORTED_OPERATION' };
+      await host.storage.set('search-cursors-v2', stored);
       return { ...empty, items: items.slice(entry.offset, offset), hasMore: Boolean(following) };
     },
   };
