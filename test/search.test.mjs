@@ -61,3 +61,51 @@ test('interleaved queries retain their continuation and source IDs', async () =>
   assert.equal((await plugin.search('ccccccccccc', 2, 10, host)).items[0].id, 'ccccccccccc');
   await assert.rejects(plugin.search('unknown', 2, 10, host), {code: 'NOT_FOUND'});
 });
+
+test('catalog identities and duplicate members survive paging across a shelf', async () => {
+  const cache = new Map();
+  const host = {storage: {get: async k => cache.get(k), set: async (k,v) => cache.set(k,v)}, http: {request: async request => {
+    const params = JSON.parse(request.body);
+    if (request.url.endsWith('/search')) {
+      const contents = ['VLPL123', 'UC123', 'MPRE123'].map(browseId => ({musicTwoRowItemRenderer: {
+        title: {runs: [{text: 'Title'}]}, navigationEndpoint: {browseEndpoint: {browseId}},
+      }}));
+      return {status: 200, body: JSON.stringify({continuationContents:{musicShelfContinuation:{contents}}})};
+    }
+    assert.equal(params.browseId, 'VLPL123');
+    const contents = [{musicPlaylistShelfRenderer: {contents: [row('aaaaaaaaaaa'), row('aaaaaaaaaaa'), row('bbbbbbbbbbb')]}}];
+    return {status: 200, body: JSON.stringify({contents:{twoColumnBrowseResultsRenderer:{secondaryContents:{sectionListRenderer:{contents}}}}})};
+  }}};
+  for (const [method, id] of [['searchPlaylists','PL123'],['searchArtists','UC123'],['searchAlbums','MPRE123']]) {
+    const result = await plugin[method]('test', 1, 20, host);
+    assert.deepEqual(Array.from(result.items, item => item.id), [id]);
+  }
+  const first = await plugin.playlistDetail('PL123', 1, 2, host);
+  assert.deepEqual(Array.from(first.tracks.items, track => track.id), ['aaaaaaaaaaa', 'aaaaaaaaaaa']);
+  assert.equal(first.tracks.hasMore, true);
+  assert.equal((await plugin.playlistDetail('PL123', 2, 2, host)).tracks.items[0].id, 'bbbbbbbbbbb');
+});
+
+test('home playlists come from a real browse shelf, not an invented search query',async()=>{
+  const entry={musicTwoRowItemRenderer:{title:{runs:[{text:'Set'}]},navigationEndpoint:{browseEndpoint:{browseId:'VLabc'}}}};
+  const sectionListRenderer={contents:[{musicCarouselShelfRenderer:{contents:[entry,entry]}}]};
+  const result=await plugin.playlists(1,10,{http:{request:async r=>{
+    assert.equal(JSON.parse(r.body).browseId,'FEmusic_home');assert.ok(r.url.endsWith('/browse'));
+    return {status:200,body:JSON.stringify({contents:{singleColumnBrowseResultsRenderer:{tabs:[{tabRenderer:{content:{sectionListRenderer}}}]}}})};
+  }}});
+  assert.equal(result.items.length,1);assert.equal(result.items[0].id,'abc');
+});
+
+test('chart identity is the exact section title; preview and continuation use the same order',async()=>{
+  const title='Top 100 · 全球';
+  const section={musicCarouselShelfRenderer:{header:{musicCarouselShelfBasicHeaderRenderer:{title:{runs:[{text:title}]}}},
+    contents:[row('aaaaaaaaaaa'),row('bbbbbbbbbbb'),row('ccccccccccc'),row('ddddddddddd')]}};
+  const host={http:{async request(req){
+    assert.equal(JSON.parse(req.body).browseId,'FEmusic_charts');
+    const content={sectionListRenderer:{contents:[section]}};
+    return {status:200,body:JSON.stringify({contents:{singleColumnBrowseResultsRenderer:{tabs:[{tabRenderer:{content}}]}}})};
+  }}};
+  const result=await plugin.homeFeed(0,0,1,host);
+  assert.equal(result.rankings[0].id,title);assert.equal(result.rankings[0].previewTracks.length,3);
+  assert.equal((await plugin.rankingTracks(title,2,3,host)).items[0].id,'ddddddddddd');
+});

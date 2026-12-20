@@ -8,8 +8,13 @@
   const videoId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{11}$/.test(value);
 
   function song(row) {
-    const item = row?.musicResponsiveListItemRenderer;
-    const id = item?.playlistItemData?.videoId ?? item?.navigationEndpoint?.watchEndpoint?.videoId;
+    const card = row?.musicTwoRowItemRenderer;
+    const item = row?.musicResponsiveListItemRenderer ?? (card && {
+      ...card, thumbnail:card.thumbnailRenderer,
+      flexColumns:[card.title,card.subtitle].map(text=>({musicResponsiveListItemFlexColumnRenderer:{text}})),
+    });
+    const id = item?.playlistItemData?.videoId ?? item?.navigationEndpoint?.watchEndpoint?.videoId ??
+      item?.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.videoId;
     if (!videoId(id)) return null;
     const columns = list(item.flexColumns).map(column => list(column.musicResponsiveListItemFlexColumnRenderer?.text?.runs));
     const title = columns[0]?.map(run => typeof run.text === 'string' ? run.text : '').join('').trim();
@@ -31,13 +36,142 @@
     };
   }
 
-  async function fetchSongs(host, query, cursor) {
+  const filters = {
+    album: 'EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D',
+    artist: 'EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D',
+    playlist: 'EgeKAQQoAEABagoQAxAEEAoQCRAF',
+  };
+  const patterns = { album: /^MPRE[A-Za-z0-9_-]{1,120}$/, artist: /^UC[A-Za-z0-9_-]{1,120}$/, playlist: /^VL[A-Za-z0-9_-]{1,120}$/ };
+  const textOf = value => label(value?.simpleText) || list(value?.runs).map(run => label(run?.text)).join('').trim();
+  function catalogItem(row, kind) {
+    const item = row?.musicResponsiveListItemRenderer ?? row?.musicTwoRowItemRenderer;
+    if (!item) return null;
+    const titleField = item.title ?? item.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text;
+    const browseId = (item.navigationEndpoint ?? titleField?.runs?.[0]?.navigationEndpoint)?.browseEndpoint?.browseId;
+    const title = textOf(titleField).slice(0, 512);
+    if (!title || typeof browseId !== 'string' || !patterns[kind].test(browseId)) return null;
+    const id = kind === 'playlist' ? browseId.slice(2) : browseId;
+    const art = (item.thumbnail ?? item.thumbnailRenderer)?.musicThumbnailRenderer?.thumbnail?.thumbnails;
+    const artworkUrl = list(art).map(image => image?.url).reverse().find(url => typeof url === 'string' && url.length <= 4096 && /^https:\/\/(?:lh3\.googleusercontent\.com|i\.ytimg\.com)\/[^\s\\#]+$/.test(url));
+    return { id, ...(kind === 'artist' ? {name: title} : kind === 'album' ? {title, artists: []} : {title, isEditable: false}),
+      ...(artworkUrl ? {artworkUrl} : {}) };
+  }
+  async function browse(host, browseId, token) {
+    const suffix = token ? `?continuation=${encodeURIComponent(token)}&ctoken=${encodeURIComponent(token)}` : '';
+    const response = await host.http.request({url: 'https://music.youtube.com/youtubei/v1/browse' + suffix,
+      method: 'POST', headers: {Accept: 'application/json', Origin: 'https://music.youtube.com',
+        'X-YouTube-Client-Name': '67', 'X-YouTube-Client-Version': clientVersion},
+      body: JSON.stringify({context: {client: {clientName: 'WEB_REMIX', clientVersion, hl: 'en', gl: 'US'}},
+        ...(token ? {} : {browseId}), ...(browseId==='FEmusic_charts'?{params:'ggMGCgQIgAQ%3D'}:{})})});
+    if (response.status === 429) throw {code: 'RATE_LIMITED'};
+    if (response.status === 401 || response.status === 403) throw {code: 'LOGIN_REQUIRED'};
+    if (response.status === 404) throw {code: 'NOT_FOUND'};
+    if (response.status !== 200) throw {code: 'NETWORK_REQUEST_FAILED'};
+    return JSON.parse(response.body);
+  }
+  function sectionsOf(body) {
+    const two = body.contents?.twoColumnBrowseResultsRenderer;
+    const single = body.contents?.singleColumnBrowseResultsRenderer;
+    return [...list(two?.secondaryContents?.sectionListRenderer?.contents),
+      ...list((single ?? two)?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents)];
+  }
+  function shelfOf(body) {
+    const next = body.continuationContents;
+    if (next) return next.musicPlaylistShelfContinuation ?? next.musicShelfContinuation;
+    return sectionsOf(body).map(section => section.musicPlaylistShelfRenderer ?? section.musicShelfRenderer).find(Boolean);
+  }
+  function sectionRows(section) {
+    const shelf=section.musicCarouselShelfRenderer??section.musicShelfRenderer??section.gridRenderer;
+    return list(shelf?.contents??shelf?.items);
+  }
+  function homeCollection(row) {
+    const playlist=catalogItem(row,'playlist'); if(playlist) return playlist;
+    const album=catalogItem(row,'album'); if(!album) return null;
+    const card=row.musicTwoRowItemRenderer??row.musicResponsiveListItemRenderer;
+    const endpoint=card?.thumbnailOverlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint;
+    const id=endpoint?.watchPlaylistEndpoint?.playlistId??endpoint?.watchEndpoint?.playlistId;
+    if(typeof id!=='string'||!/^[A-Za-z0-9_-]{1,120}$/.test(id)) return null;
+    return {id,title:album.title,...(album.artworkUrl?{artworkUrl:album.artworkUrl}:{}),isEditable:false};
+  }
+  async function discovery(host, browseId, p=0, n=0) {
+    const playlists=new Map(),songs=new Map(),seen=new Set();let cursor;
+    for(let i=0;i<9;i++) {
+      const body=await browse(host,browseId,cursor);
+      const next=body.continuationContents?.sectionListContinuation;
+      const sections=next?list(next.contents):sectionsOf(body);
+      for(const row of sections.flatMap(sectionRows)) {
+        const collection=homeCollection(row),track=song(row);
+        if(collection&&!playlists.has(collection.id)) playlists.set(collection.id,collection);
+        if(track&&!songs.has(track.id)) songs.set(track.id,track);
+      }
+      if(playlists.size>=p&&songs.size>=n) break;
+      const block=next??body.contents?.singleColumnBrowseResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer;
+      cursor=block?.continuations?.[0]?.nextContinuationData?.continuation;
+      if(!cursor||typeof cursor!=='string'||cursor.length>2048||seen.has(cursor)) break;
+      seen.add(cursor);
+    }
+    return {playlists:[...playlists.values()],songs:[...songs.values()]};
+  }
+  async function charts(host) {
+    const body=await browse(host,'FEmusic_charts');
+    const result=new Map();
+    for(const section of sectionsOf(body)) {
+      const shelf=section.musicCarouselShelfRenderer??section.gridRenderer;
+      const header=shelf?.header?.musicCarouselShelfBasicHeaderRenderer??shelf?.header?.gridHeaderRenderer;
+      const title=label(header?.title?.runs?.[0]?.text)||textOf(header?.title);
+      const songs=sectionRows(section).map(song).filter(Boolean);
+      if(!title||title.length>512||!songs.length||result.has(title)) continue;
+      const artworkUrl=songs[0].artworkUrl;
+      result.set(title,{songs,summary:{id:title,title,previewTracks:songs.slice(0,3),...(artworkUrl?{artworkUrl}:{})}});
+    }
+    return result;
+  }
+  function discoveryPage(items,page,pageSize) {
+    return {items:items.slice((page-1)*pageSize,page*pageSize),page,pageSize,total:items.length,hasMore:page*pageSize<items.length};
+  }
+  async function detail(kind, id, page, pageSize, host) {
+    const browseId = kind === 'playlist' ? `VL${id}` : id;
+    if (typeof id !== 'string' || !patterns[kind].test(browseId)) throw {code: 'INVALID_ARGUMENT'};
+    const key = JSON.stringify([kind, id, pageSize]);
+    const stateKey = `browse-${kind}-v1`;
+    let states = [];
+    try { states = JSON.parse(await host.storage.get(stateKey) ?? '[]'); } catch (_) {}
+    if (!Array.isArray(states)) states = [];
+    const saved = states.find(entry => entry?.key === key);
+    const pages = page === 1 ? {} : saved?.pages;
+    const start = page === 1 ? {offset: 0, cursor: ''} : pages?.[page];
+    if (!start) throw {code: 'NOT_FOUND'};
+    const body = await browse(host, browseId, start.cursor);
+    const header = body.header?.musicImmersiveHeaderRenderer ?? body.header?.musicDetailHeaderRenderer ??
+      body.header?.musicVisualHeaderRenderer ?? sectionsOf(body).find(row => row.musicResponsiveHeaderRenderer)?.musicResponsiveHeaderRenderer;
+    const title = textOf(header?.title).slice(0, 512) || (page > 1 && saved?.title) || id;
+    const shelf = kind==='artist' && !start.cursor ? {contents:sectionsOf(body).flatMap(sectionRows)} : shelfOf(body);
+    if (!shelf || !Array.isArray(shelf.contents)) throw {code: 'NOT_FOUND'};
+    const rows = shelf.contents;
+    const items = rows.map(song).filter(Boolean);
+    const token = shelf.continuations?.[0]?.nextContinuationData?.continuation ??
+      rows.find(row => row?.continuationItemRenderer)?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
+    const end = start.offset + pageSize;
+    const next = end < items.length ? {cursor: start.cursor, offset: end} :
+      typeof token === 'string' && token && token.length <= 2048 && token !== start.cursor ? {cursor: token, offset: 0} : null;
+    if (next) pages[page + 1] = next;
+    else delete pages[page + 1];
+    for (const k of Object.keys(pages)) if (+k < page - 1 || +k > page + 1) delete pages[k];
+    const state = [{key, pages, title}, ...states.filter(entry => entry?.key !== key).slice(0, 2)];
+    while (state.length > 1 && JSON.stringify(state).length > 6000) state.pop();
+    if (JSON.stringify(state).length > 6000) delete pages[page - 1];
+    await host.storage.set(stateKey, JSON.stringify(state));
+    const summary = kind === 'artist' ? {id, name: title} : kind === 'album' ? {id, title, artists: []} : {id, title, isEditable: false};
+    return {summary, tracks: {items: items.slice(start.offset, end), page, pageSize, hasMore: !!next}};
+  }
+
+  async function fetchSongs(host, query, cursor, kind) {
     const params = cursor ? `?continuation=${encodeURIComponent(cursor)}&ctoken=${encodeURIComponent(cursor)}` : '';
     const response = await host.http.request({
       url: endpoint + params, method: 'POST',
       headers: { Accept: 'application/json', Origin: 'https://music.youtube.com', 'X-YouTube-Client-Name': '67', 'X-YouTube-Client-Version': clientVersion },
       body: JSON.stringify({ context: { client: { clientName: 'WEB_REMIX', clientVersion, hl: 'en', gl: 'US' } },
-        ...(cursor ? {} : { query, params: songFilter }) }),
+        ...(cursor ? {} : { query, params: filters[kind] ?? songFilter }) }),
     });
     if (response.status === 429) throw { code: 'RATE_LIMITED' };
     if (response.status < 200 || response.status >= 300) throw { code: 'NETWORK_REQUEST_FAILED' };
@@ -46,7 +180,7 @@
     const sections = list(body.contents?.tabbedSearchResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents);
     const shelves = continuation ? [continuation] : sections.map(section => section.musicShelfRenderer ?? section.itemSectionRenderer).filter(Boolean);
     const rows = shelves.flatMap(shelf => list(shelf.contents));
-    const items = [...new Map(rows.map(song).filter(Boolean).map(item => [item.id, item])).values()];
+    const items = [...new Map(rows.map(row => kind === 'song' ? song(row) : catalogItem(row, kind)).filter(Boolean).map(item => [item.id, item])).values()];
     const next = shelves.flatMap(shelf => list(shelf.continuations)).map(entry => entry.nextContinuationData?.continuation)
       .find(value => typeof value === 'string' && value.length <= 2048) ?? '';
     return { items, next };
@@ -85,20 +219,18 @@
     return { lines: [] };
   }
 
-  globalThis.meloxPlugin = {
-    lyrics: fetchLyrics,
-    async search(query, page, pageSize, host) {
+  async function searchKind(kind, query, page, pageSize, host) {
       const cleanQuery = query.trim();
       const empty = { items: [], page, pageSize, hasMore: false };
       if (!cleanQuery) return empty;
-      const key = JSON.stringify([cleanQuery, pageSize]);
+      const key = JSON.stringify([kind, cleanQuery, pageSize]);
       let saved = [];
-      try { saved = JSON.parse(await host.storage.get('search-cursors-v2') ?? '[]'); } catch (_) {}
+      try { saved = JSON.parse(await host.storage.get(`search-${kind}-cursors-v3`) ?? '[]'); } catch (_) {}
       if (!Array.isArray(saved)) saved = [];
       const pages = page === 1 ? {} : (saved.find(state => state?.key === key)?.pages ?? {});
       const entry = page === 1 ? { cursor: '', offset: 0 } : pages[page];
       if (!entry) throw { code: 'NOT_FOUND' };
-      const { items, next } = await fetchSongs(host, cleanQuery, entry.cursor);
+      const { items, next } = await fetchSongs(host, cleanQuery, entry.cursor, kind);
       const offset = entry.offset + pageSize;
       const following = offset < items.length ? { cursor: entry.cursor, offset } : next && next !== entry.cursor ? { cursor: next, offset: 0 } : null;
       if (following) pages[page + 1] = following;
@@ -112,8 +244,81 @@
       }
       const stored = JSON.stringify(states);
       if (stored.length > 5000) throw { code: 'UNSUPPORTED_OPERATION' };
-      await host.storage.set('search-cursors-v2', stored);
+      await host.storage.set(`search-${kind}-cursors-v3`, stored);
       return { ...empty, items: items.slice(entry.offset, offset), hasMore: Boolean(following) };
+  }
+
+  async function currentChannelLibrary(host) {
+    if(!host.nativeCatalog?.library) throw {code:'UNSUPPORTED_OPERATION'};
+    return host.nativeCatalog.library();
+  }
+
+  globalThis.meloxPlugin = {
+    async uiPage(request) {
+      if (request.entry!=='login') throw {code:'INVALID_ARGUMENT'};
+      return {template:'connection',title:'YouTube Music 登录与频道',controls:[
+        {type:'nativeSignIn',id:'login',label:'打开官方网页登录',value:'youtubeWeb'},
+        {type:'nativeSignIn',id:'channels',label:'选择当前账号的频道',value:'youtubeChannel'},
+      ]};
     },
+    async uiAction() {throw {code:'UNSUPPORTED_OPERATION'};},
+    accountSummary: currentChannelLibrary,
+    userPlaylists: (_page,_size,host)=>currentChannelLibrary(host),
+    savedAlbums: (_page,_size,host)=>currentChannelLibrary(host),
+    followedArtists: (_page,_size,host)=>currentChannelLibrary(host),
+    async libraryMutation(input) {
+      const {action,playlist,song,member,successor,name,value}=input;
+      const invalid=()=>{throw {code:'INVALID_ARGUMENT'};};
+      const text=v=>typeof v==='string' && v.trim().length && v.length<=1024 && !/[\x00-\x1f]/.test(v)?v:invalid();
+      const flag=()=>typeof value==='boolean'?value:invalid();
+      const video=()=>typeof song==='string'&&/^[a-zA-Z0-9_-]{11}$/.test(song)?song:invalid();
+      const result=fields=>({operation:action,payload:JSON.stringify(fields)});
+      if(action==='favorite') return result({song:video(),value:flag()});
+      if(action==='create') return result({name:text(name)});
+      if(typeof playlist!=='string'||!/^[a-zA-Z0-9_-]{1,256}$/.test(playlist)||['LM','VLLM'].includes(playlist)) invalid();
+      switch(action) {
+        case 'append': return result({playlist,song:video()});
+        case 'remove': return result({playlist,song:video(),member:text(member)});
+        case 'move': {
+          if(successor===member) invalid();
+          return result({playlist,member:text(member),...(successor===undefined?{}:{successor:text(successor)})});
+        }
+        case 'rename': return result({playlist,name:text(name)});
+        case 'delete': return result({playlist});
+        case 'subscribe': return result({playlist,value:flag()});
+        default: invalid();
+      }
+    },
+    async mediaOrder(requested,options) {
+      if(!Array.isArray(options)||!options.length||options.length>128) throw {code:'INVALID_ARGUMENT'};
+      const target = requested==='standard'?128000:requested==='high'?256000:Infinity;
+      const compare = (a,b) => Number(a.bitrate<=0)-Number(b.bitrate<=0) || (Number.isFinite(target)?
+        Math.abs(a.bitrate-target)-Math.abs(b.bitrate-target):b.bitrate-a.bitrate);
+      return {keys:options.slice().sort(compare).map(o=>o.key)};
+    },
+    lyrics: fetchLyrics,
+    search: (...args) => searchKind('song', ...args),
+    searchAlbums: (...args) => searchKind('album', ...args),
+    searchArtists: (...args) => searchKind('artist', ...args),
+    searchPlaylists: (...args) => searchKind('playlist', ...args),
+    async playlists(page, size, host) {
+      return discoveryPage((await discovery(host,'FEmusic_home',page*size,0)).playlists,page,size);
+    },
+    async rankings(page,size,host) {
+      return discoveryPage(Array.from((await charts(host)).values(),v=>v.summary),page,size);
+    },
+    async rankingTracks(id,page,size,host) {
+      const section=(await charts(host)).get(id);
+      if(!section) throw {code:'NOT_FOUND'};
+      return discoveryPage(section.songs,page,size);
+    },
+    async homeFeed(p,n,r,host) {
+      const home=p||n?await discovery(host,'FEmusic_home',p,n):{playlists:[],songs:[]};
+      const rankings=r?Array.from((await charts(host)).values(),v=>v.summary).slice(0,r):[];
+      return {recommendedPlaylists:home.playlists.slice(0,p),newSongs:home.songs.slice(0,n),rankings};
+    },
+    albumDetail: (...args) => detail('album', ...args),
+    artistDetail: (...args) => detail('artist', ...args),
+    playlistDetail: (...args) => detail('playlist', ...args),
   };
 })();

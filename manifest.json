@@ -1,17 +1,33 @@
 {
   "id": "org.melox.youtube-music",
   "name": "YouTube Music",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "apiVersion": 1,
   "entry": "index.js",
   "capabilities": [
     "search",
-    "lyrics"
+    "mediaSelection",
+    "libraryMutation",
+    "lyrics",
+    "albums",
+    "artists",
+    "playlists",
+    "userLibrary",
+    "rankings",
+    "homeFeed",
+    "ui"
   ],
   "networkDomains": [
     "music.youtube.com",
     "lh3.googleusercontent.com",
     "i.ytimg.com",
     "lrclib.net"
+  ],
+  "contributions": [
+    {
+      "id": "login",
+      "title": "登录与频道",
+      "slot": "pluginDetails"
+    }
   ]
 }
