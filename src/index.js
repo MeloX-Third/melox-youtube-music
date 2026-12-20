@@ -319,6 +319,7 @@
     },
     albumDetail: (...args) => detail('album', ...args),
     artistDetail: (...args) => detail('artist', ...args),
-    playlistDetail: (...args) => detail('playlist', ...args),
+    playlistDetail: (id,page,size,host) => host.account?.id==='youtube-channel'
+      ? currentChannelLibrary(host) : detail('playlist',id,page,size,host),
   };
 })();

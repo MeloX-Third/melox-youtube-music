@@ -109,3 +109,12 @@ test('chart identity is the exact section title; preview and continuation use th
   assert.equal(result.rankings[0].id,title);assert.equal(result.rankings[0].previewTracks.length,3);
   assert.equal((await plugin.rankingTracks(title,2,3,host)).items[0].id,'ddddddddddd');
 });
+
+test('signed-in playlist uses only the host-bound channel and original call arguments', async () => {
+  const calls = [];
+  const payload = {summary:{id:'PLprivate',title:'Saved',isEditable:true},tracks:{items:[],page:2,pageSize:20,hasMore:false}};
+  const host = {account:{id:'youtube-channel'}, nativeCatalog:{library(...args){calls.push(args);return payload;}},
+    http:{request(){throw Error('private catalog must not call guest HTTP');}}};
+  assert.equal(await plugin.playlistDetail('PLprivate',2,20,host),payload);
+  assert.deepEqual(calls,[[]]);
+});
