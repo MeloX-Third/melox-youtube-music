@@ -248,6 +248,65 @@
       return { ...empty, items: items.slice(entry.offset, offset), hasMore: Boolean(following) };
   }
 
+  const scopedShelfPage=(()=>{
+const operations = Object.freeze({
+  userPlaylists: ['yt.channel.playlists.batch.v1','playlist'],
+  savedAlbums: ['yt.channel.albums.batch.v1','album'],
+  followedArtists: ['yt.channel.artists.batch.v1','artist'],
+});
+const invalid = () => { throw {code:'INVALID_ARGUMENT'}; };
+const field = (v, n) => typeof v === 'string' && v.trim().length && v.length <= n && !/[\x00-\x1f\x7f]/.test(v) ? v : invalid();
+const id = v => typeof v === 'string' && /^[A-Za-z0-9_-]{1,256}$/.test(v) ? v : invalid();
+// Host supplies only the invocation's bound batch. No cursor, channel ID, URL, or auth data accepted.
+async function channelShelfBatch(entry, host, first) {
+  if (!Object.hasOwn(operations, entry)) invalid();
+  if (typeof host?.catalogRead !== 'function') throw {code:'UNSUPPORTED_OPERATION'};
+  const [op,kind]=operations[entry];
+  const batch=await host.catalogRead(op,{});
+  if (!batch || typeof batch.first!=='boolean' || typeof batch.hasNext!=='boolean' ||
+      !Array.isArray(batch.rows) || batch.rows.length>500) invalid();
+  if (first!==batch.first) invalid();
+  const rows=[];
+  for (const raw of batch.rows) {
+    if (!raw || !['playlist','album','artist','other'].includes(raw.kind)) invalid();
+    if (raw.kind!==kind) continue;
+    const out={id:id(raw.id)};
+    if(kind==='artist') out.name=field(raw.name,512);
+    else out.title=field(raw.title,1024);
+    if(kind==='playlist') { if(typeof raw.isEditable!=='boolean') invalid(); out.isEditable=raw.isEditable; }
+    if(raw.artworkUrl!=null && typeof raw.artworkUrl==='string' && raw.artworkUrl.length<=4096 &&
+       /^https:\/\/(?:lh3\.googleusercontent\.com|i\.ytimg\.com)\/[^\s\\#]+$/.test(raw.artworkUrl)) out.artworkUrl=raw.artworkUrl;
+    if(kind==='album'){
+      if(raw.artists!=null && (!Array.isArray(raw.artists)||raw.artists.length>32)) invalid();
+      out.artists=(raw.artists||[]).map(a=>({name:field(a?.name,512),...(a?.id==null?{}:{id:id(a.id)})}));
+      if(raw.releaseDate!=null) out.releaseDate=field(raw.releaseDate,32);
+    }
+    if(kind==='playlist'){
+      if(raw.creatorName!=null) out.creatorName=field(raw.creatorName,512);
+      if(raw.description!=null) out.description=field(raw.description,4096);
+      if(raw.trackCount!=null){if(!Number.isSafeInteger(raw.trackCount)||raw.trackCount<0) invalid();out.trackCount=raw.trackCount;}
+    }
+    rows.push(out);
+  }
+  if (kind==='playlist' && batch.first && !batch.rows.some(r=>r.id==='LM'))
+    rows.unshift({id:'LM',title:'Liked songs',isEditable:false});
+  return {items:rows,hasNext:batch.hasNext};
+}
+
+  async function pageFor(entry,page,pageSize,host) {
+    if(typeof host?.catalogRead!=='function') return currentChannelLibrary(host);
+    if(!Number.isInteger(page)||page<1||page>100||!Number.isInteger(pageSize)||pageSize<1||pageSize>100) invalid();
+    const start=(page-1)*pageSize,end=start+pageSize,items=[];
+    let n=0;
+    for(let batchIndex=0;batchIndex<16;batchIndex++) {
+      const batch=await channelShelfBatch(entry,host,batchIndex===0);
+      for(const row of batch.items){if(n>=start&&n<end)items.push(row);n++;}
+      if(!batch.hasNext||n>end) return {items,page,pageSize,hasMore:n>end,...(batch.hasNext?{}:{total:n})};
+    }
+    throw {code:'UNSUPPORTED_OPERATION'};
+  }
+    return pageFor;
+  })();
   async function currentChannelLibrary(host) {
     if(!host.nativeCatalog?.library) throw {code:'UNSUPPORTED_OPERATION'};
     return host.nativeCatalog.library();
@@ -263,9 +322,9 @@
     },
     async uiAction() {throw {code:'UNSUPPORTED_OPERATION'};},
     accountSummary: currentChannelLibrary,
-    userPlaylists: (_page,_size,host)=>currentChannelLibrary(host),
-    savedAlbums: (_page,_size,host)=>currentChannelLibrary(host),
-    followedArtists: (_page,_size,host)=>currentChannelLibrary(host),
+    userPlaylists: (page,size,host)=>scopedShelfPage('userPlaylists',page,size,host),
+    savedAlbums: (page,size,host)=>scopedShelfPage('savedAlbums',page,size,host),
+    followedArtists: (page,size,host)=>scopedShelfPage('followedArtists',page,size,host),
     async libraryMutation(input) {
       const {action,playlist,song,member,successor,name,value}=input;
       const invalid=()=>{throw {code:'INVALID_ARGUMENT'};};
