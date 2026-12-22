@@ -6,7 +6,7 @@ const {meloxPlugin:p}=vm.runInNewContext(readFileSync(new URL('../src/index.js',
 const playlist={kind:'playlist',id:'PL1',title:'P',isEditable:true,unknown:'omit'};
 const clean=x=>JSON.parse(JSON.stringify(x));
 function host(id,batches){let i=0;return {nativeCatalog:{library(){assert.fail('no downgrade')}},catalogRead(op,args){
-  assert.equal(op,id);assert.deepEqual(clean(args),{});assert.ok(i<batches.length);return {first:i===0,hasNext:i+1<batches.length,rows:batches[i++]};
+  assert.equal(op,id);assert.deepEqual(clean(args),{});assert.ok(i<batches.length);return {status:200,data:{first:i===0,hasNext:i+1<batches.length,rows:batches[i++]}};
 }};}
 test('source policy: insert LM once, filter types and extras, page/look ahead across opaque batches',async()=>{
  const op='yt.channel.playlists.batch.v1';

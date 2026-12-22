@@ -262,7 +262,9 @@ async function channelShelfBatch(entry, host, first) {
   if (!Object.hasOwn(operations, entry)) invalid();
   if (typeof host?.catalogRead !== 'function') throw {code:'UNSUPPORTED_OPERATION'};
   const [op,kind]=operations[entry];
-  const batch=await host.catalogRead(op,{});
+  const result=await host.catalogRead(op,{});
+  if(result?.status!==200) invalid();
+  const batch=result.data;
   if (!batch || typeof batch.first!=='boolean' || typeof batch.hasNext!=='boolean' ||
       !Array.isArray(batch.rows) || batch.rows.length>500) invalid();
   if (first!==batch.first) invalid();
