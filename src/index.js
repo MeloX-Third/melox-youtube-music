@@ -167,8 +167,13 @@
 
   async function fetchSongs(host, query, cursor, kind) {
     const params = cursor ? `?continuation=${encodeURIComponent(cursor)}&ctoken=${encodeURIComponent(cursor)}` : '';
+    // Ask for only fields consumed by the song decoder. Full WEB_REMIX pages exceed the broker limit.
+    const songFields = 'contents/musicResponsiveListItemRenderer(playlistItemData/videoId,navigationEndpoint/watchEndpoint/videoId,flexColumns/musicResponsiveListItemFlexColumnRenderer/text/runs(text,navigationEndpoint/browseEndpoint/browseId),fixedColumns/musicResponsiveListItemFixedColumnRenderer/text/runs/text,thumbnail/musicThumbnailRenderer/thumbnail/thumbnails/url),continuations/nextContinuationData/continuation';
+    const fields = cursor ? 'continuationContents/musicShelfContinuation(' + songFields + ')'
+      : 'contents/tabbedSearchResultsRenderer/tabs/tabRenderer/content/sectionListRenderer/contents/musicShelfRenderer(' + songFields + ')';
+    const projection = kind === 'song' ? (cursor ? '&' : '?') + 'prettyPrint=false&fields=' + encodeURIComponent(fields) : '';
     const response = await host.http.request({
-      url: endpoint + params, method: 'POST',
+      url: endpoint + params + projection, method: 'POST',
       headers: { Accept: 'application/json', Origin: 'https://music.youtube.com', 'X-YouTube-Client-Name': '67', 'X-YouTube-Client-Version': clientVersion },
       body: JSON.stringify({ context: { client: { clientName: 'WEB_REMIX', clientVersion, hl: 'en', gl: 'US' } },
         ...(cursor ? {} : { query, params: filters[kind] ?? songFilter }) }),

@@ -19,6 +19,7 @@ test('search consumes the entire first shelf before fetching a continuation', as
       assert.equal(url.origin, 'https://music.youtube.com');
       const payload = JSON.parse(request.body);
       assert.equal(payload.context.client.clientName, 'WEB_REMIX');
+      assert.match(url.searchParams.get('fields'), /musicResponsiveListItemRenderer/);
       if (url.searchParams.get('continuation') === 'cursor') {
         return {status: 200, body: JSON.stringify({continuationContents: {musicShelfContinuation: {contents: [row('ccccccccccc')]}}})};
       }
